@@ -1,0 +1,1431 @@
+---
+title: "DIVORCIOS"
+format: html
+editor: visual
+---
+
+## Librerías
+
+```{r}
+library(fpp3)
+library(here)
+```
+
+## 1. Organizar los datos
+
+### Limpieza, lectura y construcción del tsibble nacional
+
+```{r}
+archivos <- list.files(
+  here("Data"),
+  pattern = "^EDV_[0-9]{4}\\.csv$",
+  full.names = TRUE,
+  ignore.case = TRUE
+)
+
+
+datos_divorcios <- archivos %>%
+  lapply(read.csv, sep = ";", colClasses = "character") %>%
+  bind_rows()
+
+divorcios_ts <- datos_divorcios %>%
+  mutate(
+    fecha_insc = as.Date(fecha_insc, format = "%m/%d/%Y"),
+    Mes = yearmonth(fecha_insc)
+  ) %>%
+  count(Mes, prov_insc, cant_insc, parr_insc,
+        name = "Observaciones") %>%
+  as_tsibble(
+    index = Mes,
+    key = c(prov_insc, cant_insc, parr_insc)
+  )
+
+divorcios_ecuador <- divorcios_ts %>%
+  as_tibble() %>%
+  group_by(Mes) %>%
+  summarise(Observaciones = sum(Observaciones)) %>%
+  as_tsibble(index = Mes)
+```
+
+## 2. Análisis exploratorio (AEX)
+
+### Estadísticas descriptivas
+
+#### Verificación de la serie temporal
+
+```{r}
+glimpse(divorcios_ecuador)
+
+range(divorcios_ecuador$Mes)
+
+nrow(divorcios_ecuador)
+
+has_gaps(divorcios_ecuador)
+
+sum(is.na(divorcios_ecuador$Observaciones))
+```
+
+#### Estadísticas descriptivas globales
+
+```{r}
+estadisticas <- divorcios_ecuador |>
+  as_tibble() |>
+  summarise(
+    N = n(),
+    Total = sum(Observaciones),
+    Media = mean(Observaciones),
+    Mediana = median(Observaciones),
+    Desviacion = sd(Observaciones),
+    Varianza = var(Observaciones),
+    Minimo = min(Observaciones),
+    Maximo = max(Observaciones),
+    Q1 = quantile(Observaciones, 0.25),
+    Q3 = quantile(Observaciones, 0.75),
+    CV = 100 * sd(Observaciones) / mean(Observaciones)
+  )
+
+print(estadisticas, width = Inf)
+```
+
+### Gráfico de la serie temporal
+
+```{r}
+autoplot(divorcios_ecuador, Observaciones) +
+  labs(
+    title = "Divorcios en Ecuador",
+    x = "Mes",
+    y = "Número de divorcios"
+  )
+```
+
+### Estadísticas descriptivas por año
+
+```{r}
+estadisticas_anuales <- divorcios_ecuador |>
+  as_tibble() |>
+  mutate(Anio = year(Mes)) |>
+  group_by(Anio) |>
+  summarise(
+    Meses = n(),
+    Total = sum(Observaciones),
+    Media = mean(Observaciones),
+    Mediana = median(Observaciones),
+    Desviacion = sd(Observaciones),
+    Minimo = min(Observaciones),
+    Maximo = max(Observaciones),
+    CV = 100 * sd(Observaciones) / mean(Observaciones)
+  ) |>
+  arrange(Anio) |>
+  mutate(
+    Variacion_anual = 100 * (Total / lag(Total) - 1)
+  )
+
+estadisticas_anuales |>
+  mutate(across(where(is.numeric), ~ round(.x, 2))) |>
+  print(width = Inf)
+```
+
+#### Gráfico de los totales anuales
+
+```{r}
+estadisticas_anuales |>
+  ggplot(aes(x = factor(Anio), y = Total)) +
+  geom_col(fill = "darkgreen", width = 0.7) +
+  geom_text(
+    aes(label = scales::comma(Total)),
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  scale_y_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Divorcios registrados por año en Ecuador",
+    x = "Año",
+    y = "Número de divorcios"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+### Análisis de estacionalidad
+
+#### Gráfico estacional
+
+```{r}
+divorcios_ecuador |>
+  gg_season(Observaciones, labels = "none") +
+  labs(
+    title = "Gráfico estacional de los divorcios en Ecuador",
+    x = "Mes",
+    y = "Número de divorcios",
+    colour = "Año"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom"
+  )
+```
+
+#### Gráfico de subseries estacionales
+
+```{r}
+divorcios_ecuador |>
+  gg_subseries(Observaciones) +
+  labs(
+    title = "Subseries estacionales de los divorcios en Ecuador",
+    x = "Año",
+    y = "Número de divorcios"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(
+      angle = 90,
+      hjust = 1,
+      size = 7
+    ),
+    panel.grid.minor = element_blank()
+  )
+```
+
+#### Comparación de la estacionalidad sin 2020
+
+##### Gráfico estacional sin 2020
+
+```{r}
+divorcios_sin2020 <- divorcios_ecuador |>
+  mutate(
+    Observaciones = if_else(
+      year(Mes) == 2020,
+      NA_real_,
+      as.numeric(Observaciones)
+    )
+  )
+
+
+divorcios_sin2020 |>
+  gg_season(Observaciones, labels = "none") +
+  labs(
+    title = "Patrón estacional de los divorcios en Ecuador",
+    subtitle = "Sin considerar las observaciones de 2020",
+    x = "Mes",
+    y = "Número de divorcios",
+    colour = "Año"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom"
+  )
+```
+
+##### Subseries estacionales sin 2020
+
+```{r}
+divorcios_sin2020 |>
+  gg_subseries(Observaciones) +
+  labs(
+    title = "Subseries estacionales de los divorcios",
+    subtitle = "Sin considerar las observaciones de 2020",
+    x = "Año",
+    y = "Número de divorcios"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(
+      angle = 90,
+      hjust = 1,
+      size = 7
+    ),
+    panel.grid.minor = element_blank()
+  )
+```
+
+##### Comparación de las medias mensuales con y sin 2020
+
+```{r}
+comparacion_mensual <- divorcios_ecuador |>
+  as_tibble() |>
+  mutate(
+    Anio = year(Mes),
+    Mes_num = month(Mes),
+    Mes_nombre = month(Mes, label = TRUE)
+  ) |>
+  group_by(Mes_num, Mes_nombre) |>
+  summarise(
+    Media_general = mean(Observaciones),
+    Media_sin2020 = mean(Observaciones[Anio != 2020]),
+    .groups = "drop"
+  ) |>
+  mutate(
+    Diferencia = Media_sin2020 - Media_general,
+    Diferencia_pct = 100 * Diferencia / Media_general
+  ) |>
+  arrange(Mes_num)
+
+comparacion_mensual |>
+  mutate(across(where(is.numeric), ~ round(.x, 2))) |>
+  print(n = 12, width = Inf)
+```
+
+### Análisis de dependencia temporal
+
+#### Gráficos de rezagos
+
+```{r}
+#| fig-width: 11
+#| fig-height: 8
+#| fig-align: center
+#| warning: false
+
+divorcios_ecuador |>
+  gg_lag(
+    Observaciones,
+    lags = 1:12,
+    geom = "point"
+  ) +
+  labs(
+    title = "Gráficos de rezagos de los divorcios en Ecuador",
+    x = "Divorcios en el período rezagado",
+    y = "Divorcios en el período actual",
+    colour = "Mes"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+#### Función de autocorrelación (ACF)
+
+```{r}
+acf_divorcios <- divorcios_ecuador |>
+  ACF(
+    Observaciones,
+    lag_max = 36
+  )
+
+acf_divorcios |>
+  autoplot() +
+  labs(
+    title = "Función de autocorrelación de los divorcios",
+    x = "Rezago (meses)",
+    y = "Autocorrelación"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+##### Autocorrelaciones en rezagos seleccionados
+
+```{r}
+acf_divorcios |>
+  as_tibble() |>
+  filter(
+    as.numeric(lag) %in% c(1, 2, 3, 6, 12, 24, 36)
+  ) |>
+  mutate(acf = round(acf, 4))
+```
+
+#### Autocorrelación del período reciente (2022–2025)
+
+```{r}
+divorcios_recientes <- divorcios_ecuador |>
+  filter(year(Mes) >= 2022)
+
+
+divorcios_recientes |>
+  ACF(Observaciones, lag_max = 24) |>
+  autoplot() +
+  labs(
+    title = "Función de autocorrelación de los divorcios",
+    subtitle = "Período 2022-2025",
+    x = "Rezago (meses)",
+    y = "Autocorrelación"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+## 3. Descomposición de la serie temporal
+
+### Descomposición clásica aditiva
+
+```{r}
+descomp_clasica <- divorcios_ecuador |>
+  model(
+    Clasica = classical_decomposition(
+      Observaciones,
+      type = "additive"
+    )
+  ) |>
+  components()
+
+descomp_clasica
+```
+
+#### Gráfico de las componentes
+
+```{r}
+descomp_clasica |>
+  autoplot() +
+  labs(
+    title = "Descomposición clásica aditiva",
+    subtitle = "Divorcios registrados en Ecuador, 2018-2025",
+    x = "Año"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+### STL convencional
+
+```{r}
+stl_normal <- divorcios_ecuador |>
+  model(
+    STL_normal = STL(
+      Observaciones ~ season(window = "periodic"),
+      robust = FALSE
+    )
+  ) |>
+  components()
+
+stl_normal |>
+  autoplot() +
+  labs(
+    title = "Descomposición STL convencional",
+    subtitle = "Divorcios registrados en Ecuador",
+    x = "Año"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+### STL robusta
+
+```{r}
+stl_robusta <- divorcios_ecuador |>
+  model(
+    STL_robusta = STL(
+      Observaciones ~ season(window = "periodic"),
+      robust = TRUE
+    )
+  ) |>
+  components()
+
+stl_robusta |>
+  autoplot() +
+  labs(
+    title = "Descomposición STL robusta",
+    subtitle = "Divorcios registrados en Ecuador",
+    x = "Año"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+### Comparación de la tendencia-ciclo
+
+```{r}
+comparacion_tendencia <- bind_rows(
+
+  descomp_clasica |>
+    as_tibble() |>
+    transmute(
+      Mes,
+      Tendencia = trend,
+      Metodo = "Clásica"
+    ),
+
+  stl_normal |>
+    as_tibble() |>
+    transmute(
+      Mes,
+      Tendencia = trend,
+      Metodo = "STL convencional"
+    ),
+
+  stl_robusta |>
+    as_tibble() |>
+    transmute(
+      Mes,
+      Tendencia = trend,
+      Metodo = "STL robusta"
+    )
+)
+
+comparacion_tendencia |>
+  ggplot(aes(
+    x = Mes,
+    y = Tendencia,
+    colour = Metodo
+  )) +
+  geom_line(linewidth = 1, na.rm = TRUE) +
+  scale_colour_manual(
+    values = c(
+      "Clásica" = "gray40",
+      "STL convencional" = "steelblue",
+      "STL robusta" = "darkgreen"
+    )
+  ) +
+  labs(
+    title = "Comparación de la tendencia-ciclo",
+    subtitle = "Métodos de descomposición temporal",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = "Método"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+### Comparación de los índices estacionales
+
+#### Tabla de efectos estacionales por mes
+
+```{r}
+comparacion_estacional |>
+  select(Mes_num, Mes_nombre, Metodo, Efecto) |>
+  pivot_wider(
+    names_from = Metodo,
+    values_from = Efecto
+  ) |>
+  arrange(Mes_num) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2))) |>
+  print(n = 12, width = Inf)
+```
+
+## 4. Características de la serie temporal
+
+### Cálculo de los indicadores para las tres descomposiciones
+
+#### Función para calcular la fuerza de las componentes
+
+```{r}
+calcular_fuerza <- function(T, S, R) {
+
+  tibble(
+    Fuerza_tendencia = max(
+      0, 1 - var(R) / var(T + R)
+    ),
+
+    Fuerza_estacionalidad = max(
+      0, 1 - var(R) / var(S + R)
+    ),
+
+    Desviacion_remanente = sd(R)
+  )
+}
+```
+
+#### Cálculo de la fuerza de tendencia y estacionalidad en un período común
+
+```{r}
+inicio <- yearmonth("2018 Jul")
+fin <- yearmonth("2025 Jun")
+
+
+fuerza_clasica <- descomp_clasica |>
+  filter(Mes >= inicio, Mes <= fin) |>
+  as_tibble() |>
+  summarise(
+    calcular_fuerza(trend, seasonal, random)
+  ) |>
+  mutate(Metodo = "Clásica")
+
+
+fuerza_stl_normal <- stl_normal |>
+  filter(Mes >= inicio, Mes <= fin) |>
+  as_tibble() |>
+  summarise(
+    calcular_fuerza(trend, season_year, remainder)
+  ) |>
+  mutate(Metodo = "STL convencional")
+
+
+fuerza_stl_robusta <- stl_robusta |>
+  filter(Mes >= inicio, Mes <= fin) |>
+  as_tibble() |>
+  summarise(
+    calcular_fuerza(trend, season_year, remainder)
+  ) |>
+  mutate(Metodo = "STL robusta")
+
+
+tabla_fuerza <- bind_rows(
+  fuerza_clasica,
+  fuerza_stl_normal,
+  fuerza_stl_robusta
+) |>
+  select(Metodo, everything())
+
+tabla_fuerza |>
+  mutate(across(where(is.numeric), ~ round(.x, 4))) |>
+  print(width = Inf)
+```
+
+#### Gráfico comparativo de la fuerza de las componentes
+
+```{r}
+tabla_fuerza |>
+  select(
+    Metodo,
+    Fuerza_tendencia,
+    Fuerza_estacionalidad
+  ) |>
+  pivot_longer(
+    cols = -Metodo,
+    names_to = "Componente",
+    values_to = "Fuerza"
+  ) |>
+  mutate(
+    Componente = recode(
+      Componente,
+      Fuerza_tendencia = "Tendencia",
+      Fuerza_estacionalidad = "Estacionalidad"
+    )
+  ) |>
+  ggplot(aes(
+    x = Componente,
+    y = Fuerza,
+    fill = Metodo
+  )) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  geom_text(
+    aes(label = round(Fuerza, 3)),
+    position = position_dodge(width = 0.8),
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Clásica" = "gray60",
+      "STL convencional" = "steelblue",
+      "STL robusta" = "darkgreen"
+    )
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2)
+  ) +
+  labs(
+    title = "Fuerza de las componentes temporales",
+    x = "Componente",
+    y = "Fuerza",
+    fill = "Método"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+### Características de STL mediante `feat_stl()`
+
+#### Serie completa (2018–2025)
+
+```{r}
+features_completa <- divorcios_ecuador |>
+  features(Observaciones, feat_stl)
+
+features_completa |>
+  print(width = Inf)
+```
+
+#### Período reciente (2022–2025)
+
+```{r}
+features_reciente <- divorcios_ecuador |>
+  filter(year(Mes) >= 2022) |>
+  features(Observaciones, feat_stl)
+
+features_reciente |>
+  print(width = Inf)
+```
+
+## 5. Especificar los modelos
+
+### Datos para la comparación preliminar
+
+```{r}
+train_preliminar <- divorcios_ecuador |>
+  filter_index("2022 Jan" ~ "2023 Dec")
+
+comparacion_preliminar <- divorcios_ecuador |>
+  filter_index("2024 Jan" ~ "2024 Dec")
+```
+
+### Ajuste preliminar de los seis métodos
+
+```{r}
+modelos_preliminares <- train_preliminar |>
+  model(
+    Media = MEAN(Observaciones),
+    Ingenuo = NAIVE(Observaciones),
+    `Ingenuo estacional` = SNAIVE(Observaciones),
+    Deriva = RW(Observaciones ~ drift()),
+    TSLM = TSLM(Observaciones ~ trend()),
+    TSLM2 = TSLM(Observaciones ~ season())
+  )
+
+modelos_preliminares
+```
+
+### Generación de los pronósticos para 2024
+
+```{r}
+pronosticos_preliminares <- modelos_preliminares |>
+  forecast(h = 12)
+
+pronosticos_preliminares
+```
+
+### Gráfico comparativo de todos los métodos
+
+```{r}
+grafico_modelos_preliminares <- pronosticos_preliminares |>
+  as_tibble() |>
+  ggplot() +
+  geom_line(
+    data = bind_rows(
+      as_tibble(train_preliminar),
+      as_tibble(comparacion_preliminar)
+    ),
+    aes(x = Mes, y = Observaciones),
+    colour = "black",
+    linewidth = 0.8
+  ) +
+  geom_line(
+    aes(x = Mes, y = .mean, colour = .model),
+    linewidth = 1
+  ) +
+  geom_vline(
+    xintercept = yearmonth("2024 Jan"),
+    linetype = "dashed",
+    colour = "gray50"
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Media" = "#E69F00",
+      "Ingenuo" = "#0072B2",
+      "Ingenuo estacional" = "#009E73",
+      "Deriva" = "#CC79A7",
+      "TSLM" = "#D55E00",
+      "TSLM2" = "red"
+    )
+  ) +
+  labs(
+    title = "Comparación de métodos de pronóstico",
+    subtitle = "Entrenamiento: 2022-2023 | Comparación: 2024",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = "Modelo"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "bottom"
+  )
+
+grafico_modelos_preliminares
+```
+
+#### Gráfico comparativo alternativo
+
+```{r}
+pronosticos_preliminares |>
+  as_tibble() |>
+  ggplot() +
+  geom_line(
+    data = bind_rows(
+      as_tibble(train_preliminar),
+      as_tibble(comparacion_preliminar)
+    ),
+    aes(x = Mes, y = Observaciones),
+    colour = "black",
+    linewidth = 0.8
+  ) +
+  geom_line(
+    aes(x = Mes, y = .mean, colour = .model),
+    linewidth = 0.9
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Media" = "#E69F00",
+      "Ingenuo" = "#0072B2",
+      "Ingenuo estacional" = "#009E73",
+      "Deriva" = "#CC79A7",
+      "TSLM" = "#D55E00"
+    )
+  ) +
+  labs(
+    title = "Comparación de métodos básicos de pronóstico",
+    subtitle = "Entrenamiento: 2022-2023 | Comparación: 2024",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = "Modelo"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+## 6. Ajustar los modelos
+
+### División en entrenamiento y prueba
+
+```{r}
+train <- divorcios_ecuador |>
+  filter_index("2022 Jan" ~ "2024 Dec")
+
+test <- divorcios_ecuador |>
+  filter_index("2025 Jan" ~ "2025 Dec")
+
+
+nrow(train)
+nrow(test)
+
+range(train$Mes)
+range(test$Mes)
+```
+
+#### Visualización de los conjuntos de entrenamiento y prueba
+
+```{r}
+bind_rows(
+  train |> mutate(Conjunto = "Entrenamiento"),
+  test |> mutate(Conjunto = "Prueba")
+) |>
+  ggplot(aes(
+    x = Mes,
+    y = Observaciones,
+    colour = Conjunto
+  )) +
+  geom_line(linewidth = 0.8) +
+  geom_vline(
+    xintercept = yearmonth("2025 Jan"),
+    linetype = "dashed",
+    colour = "gray40"
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Entrenamiento" = "darkgreen",
+      "Prueba" = "steelblue"
+    )
+  ) +
+  labs(
+    title = "División de la serie temporal",
+    subtitle = "Conjuntos de entrenamiento y prueba",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = "Conjunto"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+### Ajuste de MEAN, TSLM estacional y SNAIVE
+
+```{r}
+modelos <- train |>
+  model(
+    Media = MEAN(Observaciones),
+    TSLM2 = TSLM(Observaciones ~ season()),
+    Ingenuo_estacional = SNAIVE(Observaciones ~ lag("year"))
+  )
+
+modelos
+```
+
+### Obtención de los valores ajustados y residuos
+
+```{r}
+ajustes <- modelos |>
+  augment()
+
+ajustes
+```
+
+#### Gráfico de valores observados y ajustados
+
+```{r}
+#| fig-width: 10
+#| fig-height: 8
+#| fig-align: center
+ajustes |>
+  ggplot(aes(x = Mes)) +
+  geom_line(
+    aes(y = Observaciones, colour = "Observado"),
+    linewidth = 0.8
+  ) +
+  geom_line(
+    aes(y = .fitted, colour = "Ajustado"),
+    linewidth = 0.8,
+    na.rm = TRUE
+  ) +
+  facet_wrap(vars(.model), ncol = 1) +
+  scale_colour_manual(
+    values = c(
+      "Observado" = "black",
+      "Ajustado" = "steelblue"
+    )
+  ) +
+  labs(
+    title = "Valores observados y ajustados",
+    subtitle = "Conjunto de entrenamiento: 2022-2024",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+## 7. Evaluar los modelos
+
+### Estadísticas descriptivas de los residuos
+
+```{r}
+estadisticas_residuos <- ajustes |>
+  as_tibble() |>
+  group_by(.model) |>
+  summarise(
+    N = sum(!is.na(.innov)),
+    Media = mean(.innov, na.rm = TRUE),
+    Mediana = median(.innov, na.rm = TRUE),
+    Desviacion = sd(.innov, na.rm = TRUE),
+    Varianza = var(.innov, na.rm = TRUE),
+    Minimo = min(.innov, na.rm = TRUE),
+    Maximo = max(.innov, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+estadisticas_residuos |>
+  mutate(across(where(is.numeric), ~ round(.x, 4))) |>
+  print(width = Inf)
+```
+
+### Diagnóstico gráfico de los residuos
+
+#### Residuos del método de la media (MEAN)
+
+```{r}
+modelos |>
+  select(Media) |>
+  gg_tsresiduals(lag_max = 18) +
+  labs(
+    title = "Diagnóstico de residuos: método de la media"
+  )
+```
+
+#### Residuos de TSLM estacional
+
+```{r}
+modelos |>
+  select(TSLM2) |>
+  gg_tsresiduals(lag_max = 18) +
+  labs(
+    title = "Diagnóstico de residuos: método TSLM ~ season"
+  )
+```
+
+#### Residuos del método ingenuo estacional (SNAIVE)
+
+```{r}
+modelos |>
+  select(Ingenuo_estacional) |>
+  gg_tsresiduals(lag_max = 18) +
+  labs(
+    title = "Diagnóstico de residuos: método ingenuo estacional"
+  )
+```
+
+#### ACF residual corregida de SNAIVE
+
+```{r}
+ajustes |>
+  filter(
+    .model == "Ingenuo_estacional",
+    !is.na(.innov)
+  ) |>
+  ACF(.innov, lag_max = 12) |>
+  autoplot() +
+  labs(
+    title = "ACF residual del método ingenuo estacional",
+    subtitle = "Considerando los 24 residuos disponibles",
+    x = "Rezago (meses)",
+    y = "Autocorrelación"
+  ) +
+  theme_minimal()
+```
+
+### Prueba de Ljung-Box con cuatro rezagos
+
+```{r}
+prueba_ljung <- ajustes |>
+  filter(!is.na(.innov)) |>
+  as_tibble() |>
+  arrange(.model, Mes) |>
+  group_by(.model) |>
+  summarise(
+    N = n(),
+    Rezagos = 4,
+    Estadistico = unname(
+      Box.test(
+        .innov,
+        lag = 4,
+        type = "Ljung-Box",
+        fitdf = 0
+      )$statistic
+    ),
+    P_valor = Box.test(
+      .innov,
+      lag = 4,
+      type = "Ljung-Box",
+      fitdf = 0
+    )$p.value,
+    .groups = "drop"
+  ) |>
+  mutate(
+    Decision = if_else(
+      P_valor <= 0.05,
+      "Se rechaza H0",
+      "No se rechaza H0"
+    )
+  )
+
+prueba_ljung
+```
+
+### Evaluación de los pronósticos con el conjunto de prueba
+
+#### Generación de los pronósticos para 2025
+
+```{r}
+pronosticos_test <- modelos |>
+  forecast(h = 12)
+
+pronosticos_test
+```
+
+#### Comparación gráfica de los pronósticos
+
+```{r}
+pronosticos_test |>
+  as_tibble() |>
+  ggplot() +
+  geom_line(
+    data = bind_rows(
+      as_tibble(train),
+      as_tibble(test)
+    ),
+    aes(x = Mes, y = Observaciones),
+    colour = "black",
+    linewidth = 0.8
+  ) +
+  geom_line(
+    aes(x = Mes, y = .mean, colour = .model),
+    linewidth = 0.9
+  ) +
+  geom_vline(
+    xintercept = yearmonth("2025 Jan"),
+    linetype = "dashed",
+    colour = "gray50"
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Media" = "#E69F00",
+      "TSLM2" = "#0072B2",
+      "Ingenuo_estacional" = "#009E73"
+    ),
+    labels = c(
+      "Media" = "Media histórica",
+      "TSLM2" = "TSLM_estacional",
+      "Ingenuo_estacional" = "Ingenuo estacional"
+    )
+  ) +
+  labs(
+    title = "Comparación de los pronósticos de divorcios",
+    subtitle = "Entrenamiento: 2022-2024 | Prueba: 2025",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = "Método"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+### Evaluación cuantitativa de los pronósticos (consulta complementaria)
+
+```{r}
+evaluacion_test <- pronosticos_test |>
+  accuracy(test) |>
+  select(
+    .model,
+    ME,
+    MAE,
+    RMSE,
+    MAPE
+  ) |>
+  arrange(RMSE)
+
+evaluacion_test |>
+  mutate(
+    across(where(is.numeric), ~ round(.x, 4))
+  ) |>
+  print(width = Inf)
+```
+
+### Evaluación de los modelos mediante los residuos
+
+#### Prueba de hipótesis para la media de los residuos
+
+```{r}
+prueba_media <- ajustes |>
+  as_tibble() |>
+  filter(!is.na(.innov)) |>
+  group_by(.model) |>
+  summarise(
+    N = n(),
+    Media = mean(.innov),
+    Desviacion = sd(.innov),
+
+    Estadistico_t = unname(
+      t.test(
+        .innov,
+        mu = 0,
+        alternative = "two.sided"
+      )$statistic
+    ),
+
+    P_valor = t.test(
+      .innov,
+      mu = 0,
+      alternative = "two.sided"
+    )$p.value,
+
+    .groups = "drop"
+  ) |>
+  mutate(
+    Decision = if_else(
+      P_valor <= 0.05,
+      "Se rechaza H0",
+      "No se rechaza H0"
+    )
+  )
+
+prueba_media |>
+  mutate(across(where(is.numeric), ~ round(.x, 4))) |>
+  print(width = Inf)
+```
+
+#### Prueba de hipótesis para la autocorrelación residual
+
+```{r}
+prueba_autocorrelacion <- ajustes |>
+  as_tibble() |>
+  filter(!is.na(.innov)) |>
+  arrange(.model, Mes) |>
+  group_by(.model) |>
+  summarise(
+    N = n(),
+
+    Rezagos = min(24, floor(n() / 5)),
+
+    Estadistico = unname(
+      Box.test(
+        .innov,
+        lag = min(24, floor(n() / 5)),
+        type = "Ljung-Box",
+        fitdf = 0
+      )$statistic
+    ),
+
+    P_valor = Box.test(
+      .innov,
+      lag = min(24, floor(n() / 5)),
+      type = "Ljung-Box",
+      fitdf = 0
+    )$p.value,
+
+    .groups = "drop"
+  ) |>
+  mutate(
+    Decision = if_else(
+      P_valor <= 0.05,
+      "Se rechaza H0",
+      "No se rechaza H0"
+    )
+  )
+
+prueba_autocorrelacion |>
+  mutate(across(where(is.numeric), ~ round(.x, 4))) |>
+  print(width = Inf)
+```
+
+#### Comparación de las pruebas de hipótesis
+
+```{r}
+comparacion_pruebas <- prueba_media |>
+  select(
+    .model,
+    Media_residual = Media,
+    P_media = P_valor
+  ) |>
+  left_join(
+    prueba_autocorrelacion |>
+      select(
+        .model,
+        Rezagos,
+        P_autocorrelacion = P_valor
+      ),
+    by = ".model"
+  )
+
+comparacion_pruebas |>
+  mutate(across(where(is.numeric), ~ round(.x, 4))) |>
+  print(width = Inf)
+```
+
+### Selección del modelo definitivo
+
+#### Comparación de la dispersión residual en un período común
+
+```{r}
+residuos_comunes <- ajustes |>
+  filter_index("2023 Jan" ~ "2024 Dec") |>
+  as_tibble() |>
+  filter(!is.na(.innov)) |>
+  group_by(.model) |>
+  summarise(
+    N = n(),
+    Media = mean(.innov),
+    Desviacion = sd(.innov),
+    Varianza = var(.innov),
+    .groups = "drop"
+  ) |>
+  arrange(Desviacion)
+
+residuos_comunes
+```
+
+## 8. Reajuste del modelo seleccionado: TSLM estacional
+
+### Construcción de la base definitiva
+
+```{r}
+datos_finales <- divorcios_ecuador |>
+  filter_index("2022 Jan" ~ "2025 Dec")
+
+nrow(datos_finales)
+range(datos_finales$Mes)
+```
+
+### Reajuste del modelo
+
+```{r}
+modelo_final <- datos_finales |>
+  model(
+    TSLM2 = TSLM(Observaciones ~ season())
+  )
+
+modelo_final
+
+report(modelo_final)
+```
+
+### Diagnóstico de residuos del modelo reajustado
+
+```{r}
+ajustes_finales <- modelo_final |>
+  augment()
+
+
+modelo_final |>
+  gg_tsresiduals(lag_max = 18) +
+  labs(
+    title = "Diagnóstico de residuos del modelo definitivo"
+  )
+```
+
+#### Estadísticas descriptivas de los residuos
+
+```{r}
+ajustes_finales |>
+  as_tibble() |>
+  summarise(
+    N = n(),
+    Media = mean(.innov),
+    Desviacion = sd(.innov),
+    Varianza = var(.innov)
+  )
+```
+
+#### Prueba para la media residual
+
+```{r}
+t.test(
+  ajustes_finales$.innov,
+  mu = 0,
+  alternative = "two.sided"
+)
+```
+
+#### Prueba de autocorrelación residual
+
+```{r}
+ajustes_finales |>
+  features(
+    .innov,
+    ljung_box,
+    lag = 9,
+    dof = 0
+  )
+```
+
+## 9. Pronóstico definitivo de los divorcios para 2026
+
+### Generación de los pronósticos
+
+```{r}
+pronostico_final <- modelo_final |>
+  forecast(h = 12)
+
+pronostico_final
+```
+
+### Gráfico del pronóstico definitivo
+
+```{r}
+pronostico_final |>
+  autoplot(datos_finales, level = NULL) +
+  geom_vline(
+    xintercept = yearmonth("2026 Jan"),
+    linetype = "dashed",
+    colour = "gray50"
+  ) +
+  scale_colour_manual(
+    values = c("Media" = "steelblue")
+  ) +
+  labs(
+    title = "Pronóstico mensual de divorcios en Ecuador",
+    subtitle = "Método de TSLM estacional - 2026",
+    x = "Año",
+    y = "Número de divorcios",
+    colour = "Modelo"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+### Tabla de pronósticos mensuales
+
+```{r}
+tabla_pronostico <- pronostico_final |>
+  as_tibble() |>
+  transmute(
+    Mes,
+    Pronostico = round(.mean, 2)
+  )
+
+print(tabla_pronostico, n = 12)
+```
+
+### Pronóstico anual
+
+```{r}
+pronostico_anual <- pronostico_final |>
+  as_tibble() |>
+  summarise(
+    Total_pronosticado = sum(.mean)
+  )
+
+pronostico_anual
+```
+
+## 10. Revisión complementaria de los modelos
+
+### Reajuste de MEAN, NAIVE y SNAIVE
+
+```{r}
+datos_finales <- divorcios_ecuador |>
+  filter_index("2022 Jan" ~ "2025 Dec")
+
+modelos_revision <- datos_finales |>
+  model(
+    Media = MEAN(Observaciones),
+    Ingenuo = NAIVE(Observaciones),
+    Ingenuo_estacional = SNAIVE(
+      Observaciones ~ lag("year")
+    )
+  )
+
+ajustes_revision <- modelos_revision |>
+  augment()
+```
+
+### Prueba de media y autocorrelación
+
+```{r}
+diagnostico_revision <- ajustes_revision |>
+  as_tibble() |>
+  filter(!is.na(.innov)) |>
+  arrange(.model, Mes) |>
+  group_by(.model) |>
+  summarise(
+    N = n(),
+
+    Media = mean(.innov),
+
+    Desviacion = sd(.innov),
+
+    Varianza = var(.innov),
+
+    P_media = t.test(
+      .innov,
+      mu = 0
+    )$p.value,
+
+    Rezagos = min(24, floor(n() / 5)),
+
+    P_Ljung_Box = Box.test(
+      .innov,
+      lag = min(24, floor(n() / 5)),
+      type = "Ljung-Box",
+      fitdf = 0
+    )$p.value,
+
+    ACF1 = as.numeric(
+      acf(.innov, lag.max = 12, plot = FALSE)$acf
+    )[2],
+
+    ACF12 = as.numeric(
+      acf(.innov, lag.max = 12, plot = FALSE)$acf
+    )[13],
+
+    Limite_ACF = 1.96 / sqrt(n()),
+
+    .groups = "drop"
+  )
+
+diagnostico_revision |>
+  mutate(across(where(is.numeric), ~ round(.x, 4))) |>
+  print(width = Inf)
+```
+
+### Comparación de Ljung-Box con siete rezagos para todos
+
+```{r}
+ajustes_revision |>
+  as_tibble() |>
+  filter(!is.na(.innov)) |>
+  arrange(.model, Mes) |>
+  group_by(.model) |>
+  summarise(
+    N = n(),
+    Estadistico = unname(
+      Box.test(
+        .innov,
+        lag = 7,
+        type = "Ljung-Box"
+      )$statistic
+    ),
+    P_valor = Box.test(
+      .innov,
+      lag = 7,
+      type = "Ljung-Box"
+    )$p.value,
+    .groups = "drop"
+  )
+```
